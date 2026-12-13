@@ -1,0 +1,52 @@
+name: trivy-image-scan
+description: Scan a locally built image, upload SARIF, fail on fixable CRITICAL findings
+inputs:
+  image-ref:
+    description: Local image reference, e.g. petclinic-rest:<sha>
+    required: true
+  sarif-category:
+    description: Unique SARIF category, e.g. trivy-image-rest
+    required: true
+  severity:
+    default: "CRITICAL,HIGH"
+  fail-severity:
+    default: "CRITICAL"
+  ignore-unfixed:
+    default: "true"
+  trivyignores:
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Trivy image scan (SARIF report)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+      with:
+        image-ref: ${{ inputs.image-ref }}
+        format: sarif
+        output: trivy-image.sarif
+        severity: ${{ inputs.severity }}
+        limit-severities-for-sarif: true
+        vuln-type: os,library
+        exit-code: "0"
+        trivyignores: ${{ inputs.trivyignores }}
+        hide-progress: true
+
+    - name: Upload SARIF
+      if: always() && hashFiles('trivy-image.sarif') != ''
+      uses: github/codeql-action/upload-sarif@v4
+      continue-on-error: ${{ github.event.pull_request.head.repo.fork == true }}
+      with:
+        sarif_file: trivy-image.sarif
+        category: ${{ inputs.sarif-category }}
+
+    - name: Trivy image gate (fixable ${{ inputs.fail-severity }} only)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+      with:
+        image-ref: ${{ inputs.image-ref }}
+        format: table
+        severity: ${{ inputs.fail-severity }}
+        ignore-unfixed: ${{ inputs.ignore-unfixed }}
+        vuln-type: os,library
+        exit-code: "1"
+        trivyignores: ${{ inputs.trivyignores }}
+        hide-progress: true

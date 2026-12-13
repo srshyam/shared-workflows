@@ -1,0 +1,107 @@
+name: trivy-config
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "iac = scan a directory (Terraform); helm = render the chart, then scan"
+        type: string
+        default: iac
+      scan-path:
+        type: string
+        default: "."
+      chart-path:
+        type: string
+        default: ""
+      release-name:
+        type: string
+        default: petclinic
+      namespace:
+        type: string
+        default: default
+      values-files:
+        description: "one values file per line"
+        type: string
+        default: ""
+      helm-set:
+        description: "comma-separated key=value pairs, e.g. global.environment=dev"
+        type: string
+        default: ""
+      severity:
+        type: string
+        default: "CRITICAL,HIGH"
+      exit-code:
+        description: "1 = fail the job on findings, 0 = report only"
+        type: string
+        default: "1"
+      category:
+        description: "unique SARIF category per scan (dev and prod need different ones)"
+        type: string
+        default: trivy-config
+      trivyignores:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      TARGET: ${{ inputs.mode == 'helm' && 'rendered' || inputs.scan-path }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Render Helm chart
+        if: inputs.mode == 'helm'
+        env:
+          CHART_PATH: ${{ inputs.chart-path }}
+          RELEASE: ${{ inputs.release-name }}
+          NAMESPACE: ${{ inputs.namespace }}
+          VALUES_FILES: ${{ inputs.values-files }}
+          HELM_SET: ${{ inputs.helm-set }}
+        run: |
+          set -euo pipefail
+          ARGS=()
+          while IFS= read -r f; do
+            if [ -n "$f" ]; then ARGS+=(-f "$f"); fi
+          done <<< "$VALUES_FILES"
+          if [ -n "$HELM_SET" ]; then ARGS+=(--set "$HELM_SET"); fi
+          mkdir -p rendered
+          helm template "$RELEASE" "$CHART_PATH" --namespace "$NAMESPACE" "${ARGS[@]}" > rendered/manifests.yaml
+          wc -l rendered/manifests.yaml
+
+      - name: Trivy config scan (SARIF report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ${{ env.TARGET }}
+          format: sarif
+          output: trivy-config.sarif
+          severity: ${{ inputs.severity }}
+          limit-severities-for-sarif: true
+          exit-code: "0"
+          trivyignores: ${{ inputs.trivyignores }}
+          hide-progress: true
+
+      - name: Upload SARIF
+        if: always() && hashFiles('trivy-config.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        continue-on-error: ${{ github.event.pull_request.head.repo.fork == true }}
+        with:
+          sarif_file: trivy-config.sarif
+          category: ${{ inputs.category }}
+
+      - name: Trivy config scan (log table and gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ${{ env.TARGET }}
+          format: table
+          severity: ${{ inputs.severity }}
+          exit-code: ${{ inputs.exit-code }}
+          trivyignores: ${{ inputs.trivyignores }}
+          hide-progress: true
